@@ -1,0 +1,29 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LumiaWG", "LumiaWG\LumiaWG.csproj", "{A83E7F12-5C21-4F90-9A1B-2E3D4C5F6A02}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LumiaWG.VpnTask", "LumiaWG.VpnTask\LumiaWG.VpnTask.csproj", "{B72F8C10-4D32-4E81-A82C-10B90C6D0A01}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|ARM = Debug|ARM
+		Release|ARM = Release|ARM
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{A83E7F12-5C21-4F90-9A1B-2E3D4C5F6A02}.Debug|ARM.ActiveCfg = Debug|ARM
+		{A83E7F12-5C21-4F90-9A1B-2E3D4C5F6A02}.Debug|ARM.Build.0 = Debug|ARM
+		{A83E7F12-5C21-4F90-9A1B-2E3D4C5F6A02}.Debug|ARM.Deploy.0 = Debug|ARM
+		{A83E7F12-5C21-4F90-9A1B-2E3D4C5F6A02}.Release|ARM.ActiveCfg = Release|ARM
+		{A83E7F12-5C21-4F90-9A1B-2E3D4C5F6A02}.Release|ARM.Build.0 = Release|ARM
+		{A83E7F12-5C21-4F90-9A1B-2E3D4C5F6A02}.Release|ARM.Deploy.0 = Release|ARM
+		{B72F8C10-4D32-4E81-A82C-10B90C6D0A01}.Debug|ARM.ActiveCfg = Debug|ARM
+		{B72F8C10-4D32-4E81-A82C-10B90C6D0A01}.Debug|ARM.Build.0 = Debug|ARM
+		{B72F8C10-4D32-4E81-A82C-10B90C6D0A01}.Release|ARM.ActiveCfg = Release|ARM
+		{B72F8C10-4D32-4E81-A82C-10B90C6D0A01}.Release|ARM.Build.0 = Release|ARM
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+EndGlobal

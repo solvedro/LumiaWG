@@ -1,0 +1,30 @@
+# Build artifacts
+bin/
+obj/
+AppPackages/
+BundleArtifacts/
+_pkginfo/
+*.appx
+*.appxbundle
+*.appxsym
+*.appxupload
+*.msix
+*.msixbundle
+*.msixsym
+
+# Signing keys & certificates (generate your own locally)
+*.pfx
+*.pvk
+*.cer
+*.snk
+
+# Visual Studio / editor files
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.tmp
+*.log
+Thumbs.db
+.DS_Store
