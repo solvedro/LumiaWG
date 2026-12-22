@@ -4,9 +4,11 @@ using System.Linq;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Threading.Tasks;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Devices.Enumeration;
 using Windows.Graphics.Imaging;
 using Windows.Media;
 using Windows.Media.Capture;
+using Windows.Media.Devices;
 using Windows.Media.MediaProperties;
 using Windows.Storage;
 using Windows.Storage.Pickers;
@@ -420,17 +422,71 @@ namespace LumiaWG
         private async void OnOpenQr(object sender, RoutedEventArgs e)
         {
             QrOverlay.Visibility = Visibility.Visible;
-            QrStatusText.Text = "Starting camera...";
+            QrStatusText.Text = "Starting rear camera...";
             try
             {
+                var devices = await DeviceInformation.FindAllAsync(DeviceClass.VideoCapture);
+                var backCam = devices.FirstOrDefault(d => d.EnclosureLocation != null &&
+                                                          d.EnclosureLocation.Panel == Windows.Devices.Enumeration.Panel.Back)
+                              ?? devices.FirstOrDefault();
+
+                if (backCam == null)
+                {
+                    QrStatusText.Text = "No camera found. Use 'Pick QR Image'.";
+                    return;
+                }
+
                 _capture = new MediaCapture();
                 await _capture.InitializeAsync(new MediaCaptureInitializationSettings
                 {
-                    StreamingCaptureMode = StreamingCaptureMode.Video
+                    VideoDeviceId = backCam.Id,
+                    StreamingCaptureMode = StreamingCaptureMode.Video,
+                    PhotoCaptureSource = PhotoCaptureSource.Auto
                 });
+
+                // Pick a fast preview resolution (~800px) so QR decoding stays snappy on W10M.
+                var previewProps = _capture.VideoDeviceController.GetAvailableMediaStreamProperties(MediaStreamType.VideoPreview)
+                    .OfType<VideoEncodingProperties>()
+                    .Where(p => p.Width >= 480 && p.Width <= 1280)
+                    .OrderBy(p => Math.Abs((int)p.Width - 800))
+                    .FirstOrDefault();
+                if (previewProps != null)
+                {
+                    await _capture.VideoDeviceController.SetMediaStreamPropertiesAsync(MediaStreamType.VideoPreview, previewProps);
+                }
+
+                // Orient rear camera preview upright in portrait.
+                try
+                {
+                    if (backCam.EnclosureLocation != null && backCam.EnclosureLocation.Panel == Windows.Devices.Enumeration.Panel.Back)
+                        _capture.SetPreviewRotation(VideoRotation.Clockwise90Degrees);
+                }
+                catch { }
+
                 QrPreview.Source = _capture;
                 await _capture.StartPreviewAsync();
-                QrStatusText.Text = "Point camera at a WireGuard QR code...";
+
+                // Enable continuous autofocus so close-up WireGuard QR codes stay sharp.
+                try
+                {
+                    var focus = _capture.VideoDeviceController.FocusControl;
+                    if (focus.Supported)
+                    {
+                        if (focus.SupportedFocusModes.Contains(FocusMode.Continuous))
+                        {
+                            focus.Configure(new FocusSettings { Mode = FocusMode.Continuous, AutoFocusRange = AutoFocusRange.Normal });
+                            await focus.FocusAsync();
+                        }
+                        else if (focus.SupportedFocusModes.Contains(FocusMode.Auto))
+                        {
+                            focus.Configure(new FocusSettings { Mode = FocusMode.Auto, AutoFocusRange = AutoFocusRange.Normal });
+                            await focus.FocusAsync();
+                        }
+                    }
+                }
+                catch { }
+
+                QrStatusText.Text = "Point rear camera at a WireGuard QR code...";
 
                 _qrTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
                 _qrTimer.Tick += async (s, ev) => await TryDecodePreviewFrameAsync();
@@ -526,7 +582,8 @@ namespace LumiaWG
             var reader = new MultiFormatReader();
             var hints = new Dictionary<DecodeHintType, object>
             {
-                { DecodeHintType.POSSIBLE_FORMATS, new List<BarcodeFormat> { BarcodeFormat.QR_CODE } }
+                { DecodeHintType.POSSIBLE_FORMATS, new List<BarcodeFormat> { BarcodeFormat.QR_CODE } },
+                { DecodeHintType.TRY_HARDER, true }
             };
             var result = reader.decode(bitmap, hints);
             return result?.Text;
