@@ -46,12 +46,21 @@ namespace LumiaWG.VpnTask
         private int _osRxCount;
         private int _triggerPending;
         private long _txBytes, _rxBytes;
+        private long _txPkts, _rxPkts, _txV6, _dnsTx, _dnsRx, _synTx, _synAckRx, _mssClamped;
+        private readonly int _mssClampV4;
+        private readonly int _mssClampV6;
 
         public ConcurrentQueue<byte[]> OsRxQueue { get; } = new ConcurrentQueue<byte[]>();
         public Action TriggerDecapsulate { get; set; }
         public bool Established { get { var t = _tunnel; return t != null && t.Established; } }
 
-        public WgEngine(WgConfig cfg) { _cfg = cfg; }
+        public WgEngine(WgConfig cfg)
+        {
+            _cfg = cfg;
+            // Clamp TCP MSS conservatively so HTTPS/TLS handshakes never hit cellular/PPPoE PMTUD blackholes.
+            _mssClampV4 = Math.Max(536, Math.Min(cfg.Mtu - 40, 1280));
+            _mssClampV6 = Math.Max(1220, Math.Min(cfg.Mtu - 60, 1260));
+        }
 
         public async Task<bool> StartAsync(string serverIp, HostName physicalIp)
         {
@@ -256,8 +265,10 @@ namespace LumiaWG.VpnTask
                 if (plain.Length == 0) return; // keepalive
 
                 if (Volatile.Read(ref _osRxCount) >= MaxOsRxQueue) return;
+                InspectAndClampPacket(plain, plain.Length, false);
                 OsRxQueue.Enqueue(plain);
                 Interlocked.Increment(ref _osRxCount);
+                Interlocked.Increment(ref _rxPkts);
                 Interlocked.Add(ref _rxBytes, plain.Length);
 
                 if (Interlocked.Exchange(ref _triggerPending, 1) == 0) KickDecapsulate();
@@ -277,10 +288,12 @@ namespace LumiaWG.VpnTask
                 int len = (int)vpnBuffer.Buffer.Length;
                 if (len < 20 || len > buf.Length) return false;
                 WindowsRuntimeBufferExtensions.CopyTo(vpnBuffer.Buffer, 0, buf, 0, len);
+                InspectAndClampPacket(buf, len, true);
 
                 byte[] sealedPkt = t.Seal(buf, len);
                 if (sealedPkt == null) return false;
 
+                Interlocked.Increment(ref _txPkts);
                 Interlocked.Add(ref _txBytes, len);
                 Enqueue(sealedPkt);
                 return true;
@@ -302,11 +315,96 @@ namespace LumiaWG.VpnTask
             return false;
         }
 
+        private int _statsTick;
+
+        private void InspectAndClampPacket(byte[] pkt, int len, bool outbound)
+        {
+            if (len < 20) return;
+            int ver = pkt[0] >> 4;
+            int proto;
+            int l4Off;
+            int maxMss;
+
+            if (ver == 4)
+            {
+                int ihl = (pkt[0] & 0x0F) * 4;
+                if (ihl < 20 || len < ihl + 8) return;
+                proto = pkt[9];
+                l4Off = ihl;
+                maxMss = _mssClampV4;
+            }
+            else if (ver == 6 && len >= 48)
+            {
+                if (outbound) Interlocked.Increment(ref _txV6);
+                proto = pkt[6];
+                l4Off = 40;
+                maxMss = _mssClampV6;
+            }
+            else return;
+
+            if (proto == 17) // UDP: track DNS (port 53)
+            {
+                int dstPort = (pkt[l4Off + 2] << 8) | pkt[l4Off + 3];
+                int srcPort = (pkt[l4Off] << 8) | pkt[l4Off + 1];
+                if (outbound && dstPort == 53) Interlocked.Increment(ref _dnsTx);
+                else if (!outbound && srcPort == 53) Interlocked.Increment(ref _dnsRx);
+                return;
+            }
+
+            if (proto != 6 || len < l4Off + 20) return; // TCP
+            byte flags = pkt[l4Off + 13];
+            bool isSyn = (flags & 0x02) != 0;
+            bool isAck = (flags & 0x10) != 0;
+            if (!isSyn) return;
+
+            if (outbound && !isAck) Interlocked.Increment(ref _synTx);
+            else if (!outbound && isAck) Interlocked.Increment(ref _synAckRx);
+
+            int tcpHdrLen = ((pkt[l4Off + 12] >> 4) & 0x0F) * 4;
+            if (tcpHdrLen < 24 || l4Off + tcpHdrLen > len) return;
+
+            int opt = l4Off + 20;
+            int optEnd = l4Off + tcpHdrLen;
+            while (opt < optEnd)
+            {
+                byte kind = pkt[opt];
+                if (kind == 0) break;
+                if (kind == 1) { opt++; continue; }
+                if (opt + 1 >= optEnd) break;
+                int optLen = pkt[opt + 1];
+                if (optLen < 2 || opt + optLen > optEnd) break;
+                if (kind == 2 && optLen == 4)
+                {
+                    int oldMss = (pkt[opt + 2] << 8) | pkt[opt + 3];
+                    if (oldMss > maxMss)
+                    {
+                        pkt[opt + 2] = (byte)(maxMss >> 8);
+                        pkt[opt + 3] = (byte)(maxMss & 0xFF);
+                        uint oldCsum = (uint)((pkt[l4Off + 16] << 8) | pkt[l4Off + 17]);
+                        uint sum = (~oldCsum & 0xFFFFu) + (~(uint)oldMss & 0xFFFFu) + (uint)maxMss;
+                        while ((sum >> 16) != 0) sum = (sum & 0xFFFFu) + (sum >> 16);
+                        uint newCsum = ~sum & 0xFFFFu;
+                        pkt[l4Off + 16] = (byte)(newCsum >> 8);
+                        pkt[l4Off + 17] = (byte)(newCsum & 0xFF);
+                        Interlocked.Increment(ref _mssClamped);
+                    }
+                    break;
+                }
+                opt += optLen;
+            }
+        }
+
         private void PublishStats()
         {
             if (_stopped) return;
             string hs = _lastHandshakeUtc == DateTime.MinValue ? "" : _lastHandshakeUtc.ToString("o");
             WgLog.SetStats(Volatile.Read(ref _txBytes), Volatile.Read(ref _rxBytes), _serverIp, hs);
+            if (++_statsTick % 5 == 0)
+            {
+                WgLog.Write($"Stats: tx={Volatile.Read(ref _txPkts)} rx={Volatile.Read(ref _rxPkts)} v6tx={Volatile.Read(ref _txV6)} " +
+                            $"dns={Volatile.Read(ref _dnsTx)}/{Volatile.Read(ref _dnsRx)} syn={Volatile.Read(ref _synTx)}/{Volatile.Read(ref _synAckRx)} " +
+                            $"mssClamp={Volatile.Read(ref _mssClamped)}");
+            }
         }
 
         public async Task<bool> RestartAsync(string serverIp, HostName physicalIp)

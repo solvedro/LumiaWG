@@ -45,6 +45,11 @@ namespace LumiaWG
         protected override async void OnNavigatedTo(NavigationEventArgs e)
         {
             base.OnNavigatedTo(e);
+            try
+            {
+                SplitDnsCheck.IsChecked = ApplicationData.Current.LocalSettings.Values["wg_SplitTunnelDns"] is bool b && b;
+            }
+            catch { }
             LoadProfiles();
             await CheckSysProfileAsync();
             RefreshStatus();
@@ -312,6 +317,15 @@ namespace LumiaWG
         {
             ErrorText.Text = msg;
             ErrorText.Visibility = Visibility.Visible;
+        }
+
+        private void OnSplitDnsChanged(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                ApplicationData.Current.LocalSettings.Values["wg_SplitTunnelDns"] = SplitDnsCheck.IsChecked == true;
+            }
+            catch { }
         }
 
         private async void OnCreateSysProfile(object sender, RoutedEventArgs e)

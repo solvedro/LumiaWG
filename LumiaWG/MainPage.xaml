@@ -82,6 +82,9 @@
                             </StackPanel>
                         </Grid>
                         <TextBlock x:Name="TunnelIpText" Text="" FontSize="11" Foreground="#6B7280" Margin="0,8,0,0" />
+                        <CheckBox x:Name="SplitDnsCheck" Content="Use tunnel DNS on split tunnels"
+                                  FontSize="12" Foreground="#9CA3AF" Margin="0,8,0,0"
+                                  Checked="OnSplitDnsChanged" Unchecked="OnSplitDnsChanged" />
                     </StackPanel>
                 </Border>
 

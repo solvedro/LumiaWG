@@ -72,9 +72,24 @@ namespace LumiaWG.VpnTask
                 if (string.IsNullOrEmpty(tunIp))
                     throw new Exception("No IPv4 Address found in [Interface].");
 
+                bool splitDnsSetting = false;
+                try { splitDnsSetting = ApplicationData.Current.LocalSettings.Values["wg_SplitTunnelDns"] is bool b && b; } catch { }
+
+                bool useTunnelDns = _cfg.IsFullTunnelIpv4 || splitDnsSetting;
                 var ipv4List = new List<HostName> { new HostName(tunIp) };
-                var routes = BuildRoutes(_cfg, _serverIp);
-                var dnsAssignment = BuildDns(_cfg);
+                string tunIp6 = _cfg.FirstIpv6Address();
+                List<HostName> ipv6List = null;
+                if (!string.IsNullOrEmpty(tunIp6) && (_cfg.IsFullTunnelIpv4 || HasIpv6AllowedIps(_cfg)))
+                    ipv6List = new List<HostName> { new HostName(tunIp6) };
+
+                var dnsServers = CollectIpv4Dns(_cfg, _cfg.IsFullTunnelIpv4);
+                var routes = BuildRoutes(_cfg, _serverIp, useTunnelDns ? dnsServers : null, ipv6List != null);
+                var dnsAssignment = BuildDns(useTunnelDns ? dnsServers : null);
+                bool allowBypass = !_cfg.IsFullTunnelIpv4;
+
+                WgLog.Write($"Mode={(_cfg.IsFullTunnelIpv4 ? "Full" : "Split")} bypass={allowBypass} exclLocal={routes.ExcludeLocalSubnets} " +
+                            $"v4Routes={FormatRoutes(routes.Ipv4InclusionRoutes)} v6={(ipv6List != null ? tunIp6 : "none")} " +
+                            $"dns={(useTunnelDns && dnsServers.Count > 0 ? string.Join(",", dnsServers) : "direct (OS default)")}");
 
                 // Dummy loopback sockets so W10M delivers Decapsulate callbacks reliably.
                 DisposeLoopback();
@@ -127,12 +142,12 @@ namespace LumiaWG.VpnTask
 
                 _engine = engine;
                 _channel.StartWithMainTransport(
-                    ipv4List, null, null, routes, dnsAssignment,
-                    _cfg.Mtu, (uint)_cfg.Mtu, false, _dummyTransport);
+                    ipv4List, ipv6List, null, routes, dnsAssignment,
+                    _cfg.Mtu, (uint)_cfg.Mtu, allowBypass, _dummyTransport);
 
                 IsConnected = true;
                 WgLog.SetState("Connected");
-                WgLog.Write($"TUN UP: addr={tunIp}, MTU={_cfg.Mtu}, {_cfg.AllowedIpsSummary()}");
+                WgLog.Write($"TUN UP: addr={tunIp}, MTU={_cfg.Mtu}, MSSv4<={Math.Max(536, Math.Min(_cfg.Mtu - 40, 1280))}, {_cfg.AllowedIpsSummary()}");
             }
             catch (Exception ex)
             {
@@ -212,7 +227,39 @@ namespace LumiaWG.VpnTask
             keepAlivePacket = null;
         }
 
-        private static VpnRouteAssignment BuildRoutes(WgConfig cfg, string serverIp)
+        private static bool HasIpv6AllowedIps(WgConfig cfg)
+        {
+            foreach (var r in cfg.AllowedIps) if (r.IsIpv6) return true;
+            return false;
+        }
+
+        private static List<string> CollectIpv4Dns(WgConfig cfg, bool fallbackPublic)
+        {
+            var list = new List<string>();
+            foreach (var d in cfg.Dns)
+            {
+                string trimmed = (d ?? "").Trim();
+                if (trimmed.Length == 0 || trimmed.IndexOf(':') >= 0) continue;
+                IPAddress parsed;
+                if (IPAddress.TryParse(trimmed, out parsed) && parsed.AddressFamily == AddressFamily.InterNetwork)
+                    list.Add(parsed.ToString());
+            }
+            if (list.Count == 0 && fallbackPublic)
+            {
+                list.Add("1.1.1.1");
+                list.Add("8.8.8.8");
+            }
+            return list;
+        }
+
+        private static string FormatRoutes(IList<VpnRoute> routes)
+        {
+            var s = new List<string>();
+            foreach (var r in routes) s.Add($"{r.Address.RawName}/{r.PrefixSize}");
+            return string.Join(",", s);
+        }
+
+        private static VpnRouteAssignment BuildRoutes(WgConfig cfg, string serverIp, List<string> tunnelDnsServers, bool includeIpv6)
         {
             var routes = new VpnRouteAssignment();
             if (cfg.IsFullTunnelIpv4)
@@ -225,32 +272,69 @@ namespace LumiaWG.VpnTask
             }
             else
             {
-                // Split tunnel: route ONLY the listed AllowedIPs (e.g. home LAN 192.168.100.0/24).
+                // Split tunnel: route ONLY AllowedIPs (plus any explicitly enabled split-tunnel DNS /32).
                 routes.ExcludeLocalSubnets = false;
                 foreach (var r in cfg.AllowedIps)
                 {
                     if (r.IsIpv6) continue;
                     routes.Ipv4InclusionRoutes.Add(new VpnRoute(new HostName(r.Network), r.PrefixLength));
                 }
+                if (tunnelDnsServers != null)
+                {
+                    foreach (var d in tunnelDnsServers)
+                    {
+                        if (!cfg.IsAddressInAllowedIpv4(d))
+                            routes.Ipv4InclusionRoutes.Add(new VpnRoute(new HostName(d), 32));
+                    }
+                }
             }
+
+            if (includeIpv6)
+            {
+                bool hasDefaultV6 = false;
+                foreach (var r in cfg.AllowedIps)
+                {
+                    if (!r.IsIpv6) continue;
+                    if (r.PrefixLength == 0) { hasDefaultV6 = true; break; }
+                }
+                if (hasDefaultV6)
+                {
+                    routes.Ipv6InclusionRoutes.Add(new VpnRoute(new HostName("::"), 3));
+                    routes.Ipv6InclusionRoutes.Add(new VpnRoute(new HostName("2000::"), 3));
+                    routes.Ipv6InclusionRoutes.Add(new VpnRoute(new HostName("4000::"), 3));
+                    routes.Ipv6InclusionRoutes.Add(new VpnRoute(new HostName("6000::"), 3));
+                    routes.Ipv6InclusionRoutes.Add(new VpnRoute(new HostName("8000::"), 3));
+                    routes.Ipv6InclusionRoutes.Add(new VpnRoute(new HostName("a000::"), 3));
+                    routes.Ipv6InclusionRoutes.Add(new VpnRoute(new HostName("c000::"), 3));
+                    routes.Ipv6InclusionRoutes.Add(new VpnRoute(new HostName("e000::"), 3));
+                }
+                else
+                {
+                    foreach (var r in cfg.AllowedIps)
+                    {
+                        if (r.IsIpv6)
+                            routes.Ipv6InclusionRoutes.Add(new VpnRoute(new HostName(r.Network), r.PrefixLength));
+                    }
+                }
+            }
+
             // Prevent routing loop for the WireGuard endpoint itself.
             if (!string.IsNullOrEmpty(serverIp))
                 routes.Ipv4ExclusionRoutes.Add(new VpnRoute(new HostName(serverIp), 32));
             return routes;
         }
 
-        private static VpnDomainNameAssignment BuildDns(WgConfig cfg)
+        private static VpnDomainNameAssignment BuildDns(List<string> dnsServerIps)
         {
             var dnsAssignment = new VpnDomainNameAssignment();
+            if (dnsServerIps == null || dnsServerIps.Count == 0)
+                return dnsAssignment;
+
             var dnsServers = new List<HostName>();
-            foreach (var d in cfg.Dns)
+            foreach (var d in dnsServerIps)
             {
-                if (d.IndexOf(':') >= 0) continue;
                 try { dnsServers.Add(new HostName(d)); } catch { }
             }
-            if (dnsServers.Count == 0 && cfg.IsFullTunnelIpv4)
-                dnsServers.Add(new HostName("1.1.1.1"));
-
             if (dnsServers.Count > 0)
             {
                 dnsAssignment.DomainNameList.Add(new VpnDomainNameInfo(

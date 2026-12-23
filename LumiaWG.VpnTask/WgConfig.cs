@@ -282,6 +282,41 @@ namespace LumiaWG.VpnTask
             return null;
         }
 
+        public string FirstIpv6Address()
+        {
+            foreach (var a in Addresses)
+            {
+                string ip = a.Split('/')[0].Trim();
+                if (ip.IndexOf(':') >= 0 && ip.Length > 0) return ip;
+            }
+            return null;
+        }
+
+        public bool IsAddressInAllowedIpv4(string ipStr)
+        {
+            IPAddress target;
+            if (!IPAddress.TryParse((ipStr ?? "").Trim(), out target) ||
+                target.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+                return false;
+            uint t = IpToUint(target);
+            foreach (var r in AllowedIps)
+            {
+                if (r.IsIpv6) continue;
+                IPAddress net;
+                if (!IPAddress.TryParse(r.Network, out net)) continue;
+                uint n = IpToUint(net);
+                uint mask = r.PrefixLength == 0 ? 0u : (0xFFFFFFFFu << (32 - r.PrefixLength));
+                if ((t & mask) == (n & mask)) return true;
+            }
+            return false;
+        }
+
+        private static uint IpToUint(IPAddress ip)
+        {
+            byte[] b = ip.GetAddressBytes();
+            return ((uint)b[0] << 24) | ((uint)b[1] << 16) | ((uint)b[2] << 8) | b[3];
+        }
+
         public string AllowedIpsSummary()
         {
             if (IsFullTunnelIpv4) return "Full tunnel (0.0.0.0/0)";
