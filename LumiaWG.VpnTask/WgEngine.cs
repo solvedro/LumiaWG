@@ -70,6 +70,9 @@ namespace LumiaWG.VpnTask
                 _stopped = false;
                 _lastRxUtc = DateTime.UtcNow;
                 _socket = new DatagramSocket();
+                // Audio and video arrive in bursts; with the small default buffer part of a burst
+                // is dropped before it is read and the stream stalls on retransmissions.
+                try { _socket.Control.InboundBufferSizeInBytes = 1024 * 1024; } catch { }
                 _socket.MessageReceived += OnDatagram;
 
                 var remote = new HostName(serverIp);
